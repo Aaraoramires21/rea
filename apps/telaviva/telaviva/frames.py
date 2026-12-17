@@ -53,15 +53,22 @@ class ZoomController:
         height, width = frame.shape[:2]
         with self._lock:
             target = self.level if self.enabled else 1.0
-            follow = self.follow_mouse or self._fixed_center is None
+            follow = self.follow_mouse
+            if self.enabled and not follow and self._fixed_center is None and cursor_xy is not None:
+                self._fixed_center = cursor_xy
             fixed = self._fixed_center
         self._current += (target - self._current) * _smoothing(dt, self.zoom_time)
         if abs(self._current - target) < 0.002:
             self._current = target
-        if cursor_xy is None or not follow:
-            goal = fixed if fixed is not None else (width / 2, height / 2)
-        else:
+        inside = cursor_xy is not None and 0 <= cursor_xy[0] < width and 0 <= cursor_xy[1] < height
+        if follow and inside:
             goal = cursor_xy
+        elif follow and self._center is not None:
+            goal = self._center
+        elif fixed is not None and 0 <= fixed[0] < width and 0 <= fixed[1] < height:
+            goal = fixed
+        else:
+            goal = (width / 2, height / 2)
         goal = (min(max(goal[0], 0), width), min(max(goal[1], 0), height))
         if self._center is None:
             self._center = goal

@@ -2,6 +2,7 @@ import ctypes
 import sys
 import threading
 import wave
+import warnings
 
 import numpy as np
 
@@ -45,6 +46,9 @@ class AudioTrack(threading.Thread):
 
     def run(self):
         try:
+            import soundcard
+
+            warnings.filterwarnings("ignore", category=RuntimeWarning, module=soundcard.__name__)
             if sys.platform == "win32":
                 ctypes.windll.ole32.CoInitializeEx(None, 0)
             self._record()

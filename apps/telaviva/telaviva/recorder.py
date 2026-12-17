@@ -12,6 +12,7 @@ import numpy as np
 
 from . import encoding
 from .audio import AudioTrack
+from .capture import ScreenSource
 from .frames import ZoomController, draw_cursor
 from .platform_win import NO_WINDOW_FLAGS, CursorReader, mouse_buttons_down
 
@@ -60,17 +61,25 @@ class RecordConfig:
     zoom: ZoomController = field(default_factory=ZoomController)
 
 
-def compose_frame(raw, region, cursor_reader, config, dt):
-    frame = np.frombuffer(raw, dtype=np.uint8).reshape(region.height, region.width, 4)
+@dataclass
+class CapturedFrame:
+    image: np.ndarray
+    cursor: object
+    clicks: tuple
+    timestamp: float
+    repeat: int
+
+
+def compose_frame(captured, region, config, dt):
+    frame = captured.image
     cursor_xy = None
-    if config.show_cursor or config.zoom.active:
-        cursor = cursor_reader.read()
-        cursor_xy = (cursor.x - region.left, cursor.y - region.top)
+    if captured.cursor is not None:
+        cursor_xy = (captured.cursor.x - region.left, captured.cursor.y - region.top)
         if config.show_cursor:
-            clicks = mouse_buttons_down() if config.show_clicks else (False, False)
-            draw_cursor(frame, cursor, (region.left, region.top), config.cursor_scale, config.highlight_cursor, clicks)
+            draw_cursor(frame, captured.cursor, (region.left, region.top), config.cursor_scale,
+                        config.highlight_cursor, captured.clicks)
     output = config.zoom.apply(frame, cursor_xy, dt)
-    return output.copy() if output is frame else output
+    return output.copy() if output is frame and not frame.flags.owndata else output
 
 
 class Recorder:
@@ -82,7 +91,9 @@ class Recorder:
         self.encoder = encoding.resolve_encoder(config.encoder, config.quality)
         self._stop = threading.Event()
         self._paused = threading.Event()
-        self._queue = queue.Queue(maxsize=6)
+        self._raw_queue = queue.Queue(maxsize=4)
+        self._queue = queue.Queue(maxsize=4)
+        self.capture_backend = None
         self._workdir = tempfile.mkdtemp(prefix="telaviva-")
         self._video_tmp = os.path.join(self._workdir, "video" + encoding.container_extension(config.quality))
         self._stderr_path = os.path.join(self._workdir, "ffmpeg.log")
@@ -130,11 +141,13 @@ class Recorder:
             track.ready.wait(timeout=3)
         self.config.zoom.reset()
         writer = threading.Thread(target=self._write_loop, daemon=True, name="writer")
+        process = threading.Thread(target=self._process_loop, daemon=True, name="process")
         capture = threading.Thread(target=self._capture_loop, daemon=True, name="capture")
-        self._threads = [writer, capture]
+        self._threads = [writer, process, capture]
         with self._lock:
             self._resumed_at = time.perf_counter()
         writer.start()
+        process.start()
         capture.start()
 
     def pause(self):
@@ -165,38 +178,58 @@ class Recorder:
     def _capture_loop(self):
         cursor_reader = CursorReader()
         interval = 1.0 / self.timing.capture_fps
-        region = self.region
+        source = None
         try:
-            with mss.mss() as sct:
-                last = time.perf_counter()
-                next_tick = last
-                while not self._stop.is_set():
-                    if self._paused.is_set():
-                        time.sleep(0.02)
-                        last = time.perf_counter()
-                        next_tick = last
-                        continue
-                    now = time.perf_counter()
-                    if now < next_tick:
-                        time.sleep(min(next_tick - now, 0.005))
-                        continue
-                    shot = sct.grab(region.as_mss())
-                    frame = compose_frame(shot.raw, region, cursor_reader, self.config, now - last)
-                    last = now
-                    due = int(self.elapsed() * self.timing.capture_fps) + 1 - self.frames_written
-                    if due <= 0:
-                        next_tick += interval
-                        continue
-                    if due > 1:
-                        self.dropped_frames += due - 1
-                    self._queue.put((frame, due))
-                    self.frames_written += due
-                    next_tick += interval
-                    if next_tick < now - interval:
-                        next_tick = now + interval
+            source = ScreenSource(self.region)
+            self.capture_backend = source.backend
+            next_tick = time.perf_counter()
+            while not self._stop.is_set():
+                if self._paused.is_set():
+                    time.sleep(0.02)
+                    next_tick = time.perf_counter()
+                    continue
+                now = time.perf_counter()
+                if now < next_tick:
+                    time.sleep(min(next_tick - now, 0.004))
+                    continue
+                image = source.grab()
+                need_cursor = self.config.show_cursor or self.config.zoom.active
+                cursor = cursor_reader.read() if need_cursor else None
+                clicks = mouse_buttons_down() if self.config.show_clicks else (False, False)
+                due = int(self.elapsed() * self.timing.capture_fps) + 1 - self.frames_written
+                next_tick += interval
+                if next_tick < now - interval:
+                    next_tick = now + interval
+                if due <= 0:
+                    continue
+                if due > 1:
+                    self.dropped_frames += due - 1
+                self._raw_queue.put(CapturedFrame(image, cursor, clicks, now, due))
+                self.frames_written += due
         except Exception as error:
             self._report(f"Erro na captura: {error}")
             self._stop.set()
+        finally:
+            if source is not None:
+                source.close()
+            self._raw_queue.put(None)
+
+    def _process_loop(self):
+        last = None
+        try:
+            while True:
+                captured = self._raw_queue.get()
+                if captured is None:
+                    break
+                dt = 0.0 if last is None else captured.timestamp - last
+                last = captured.timestamp
+                frame = compose_frame(captured, self.region, self.config, dt)
+                self._queue.put((frame, captured.repeat))
+        except Exception as error:
+            self._report(f"Erro ao preparar o vídeo: {error}")
+            self._stop.set()
+            while self._raw_queue.get() is not None:
+                pass
         finally:
             self._queue.put(None)
 
@@ -214,6 +247,8 @@ class Recorder:
         except (BrokenPipeError, OSError):
             self._report("O codificador de vídeo parou: " + self._ffmpeg_log())
             self._stop.set()
+            while self._queue.get() is not None:
+                pass
         finally:
             try:
                 stdin.close()

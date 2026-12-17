@@ -5,3 +5,4 @@ opencv-python-headless>=4.10
 imageio-ffmpeg>=0.5
 soundcard>=0.4.4
 pynput>=1.7; sys_platform != "win32"
+dxcam>=0.3; sys_platform == "win32"
