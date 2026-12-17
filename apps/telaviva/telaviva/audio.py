@@ -33,12 +33,13 @@ def _open_source(kind, name):
 
 
 class AudioTrack(threading.Thread):
-    def __init__(self, kind, path, paused, stop, device_name=None):
+    def __init__(self, kind, path, paused, stop, recording, device_name=None):
         super().__init__(daemon=True, name=f"audio-{kind}")
         self.kind = kind
         self.path = path
         self.paused = paused
         self.stop_event = stop
+        self.recording = recording
         self.device_name = device_name
         self.error = None
         self.ready = threading.Event()
@@ -68,7 +69,7 @@ class AudioTrack(threading.Thread):
             self.ready.set()
             while not self.stop_event.is_set():
                 data = recorder.record(numframes=BLOCK)
-                if self.paused.is_set():
+                if self.paused.is_set() or not self.recording.is_set():
                     continue
                 if data.ndim == 1:
                     data = np.repeat(data[:, None], channels, axis=1)

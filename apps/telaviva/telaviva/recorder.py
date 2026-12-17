@@ -43,6 +43,9 @@ def monitor_regions():
         return [Region(m["left"], m["top"], m["width"], m["height"]) for m in sct.monitors]
 
 
+WARM_UP_FRAMES = 2
+
+
 @dataclass
 class RecordConfig:
     region: Region
@@ -95,6 +98,9 @@ class Recorder:
         self._converted_queue = queue.Queue(maxsize=4)
         self._queue = queue.Queue(maxsize=4)
         self.capture_backend = None
+        self._warm = threading.Event()
+        self._go = threading.Event()
+        self._recording = threading.Event()
         self.stage_seconds = {"grab": 0.0, "compose": 0.0, "convert": 0.0, "write": 0.0}
         self.stage_counts = {"grab": 0, "compose": 0, "convert": 0, "write": 0}
         self._workdir = tempfile.mkdtemp(prefix="telaviva-")
@@ -134,26 +140,29 @@ class Recorder:
             command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._stderr,
             creationflags=NO_WINDOW_FLAGS,
         )
-        for kind, enabled in (("mic", self.config.record_microphone), ("system", self.config.record_system_audio)):
-            if enabled:
-                track = AudioTrack(kind, os.path.join(self._workdir, f"{kind}.wav"), self._paused, self._stop,
-                                   self.config.microphone_name if kind == "mic" else None)
-                track.start()
-                self._audio.append(track)
-        for track in self._audio:
-            track.ready.wait(timeout=3)
         self.config.zoom.reset()
         writer = threading.Thread(target=self._write_loop, daemon=True, name="writer")
         convert = threading.Thread(target=self._convert_loop, daemon=True, name="convert")
         process = threading.Thread(target=self._process_loop, daemon=True, name="process")
         capture = threading.Thread(target=self._capture_loop, daemon=True, name="capture")
         self._threads = [writer, convert, process, capture]
-        with self._lock:
-            self._resumed_at = time.perf_counter()
         writer.start()
         convert.start()
         process.start()
         capture.start()
+        for kind, enabled in (("mic", self.config.record_microphone), ("system", self.config.record_system_audio)):
+            if enabled:
+                track = AudioTrack(kind, os.path.join(self._workdir, f"{kind}.wav"), self._paused, self._stop,
+                                   self._recording, self.config.microphone_name if kind == "mic" else None)
+                track.start()
+                self._audio.append(track)
+        self._warm.wait(timeout=20)
+        for track in self._audio:
+            track.ready.wait(timeout=5)
+        with self._lock:
+            self._resumed_at = time.perf_counter()
+        self._recording.set()
+        self._go.set()
 
     def pause(self):
         with self._lock:
@@ -178,6 +187,7 @@ class Recorder:
     def stop(self):
         self._stop.set()
         self._paused.clear()
+        self._go.set()
         threading.Thread(target=self._finish, daemon=True, name="finish").start()
 
     def _capture_loop(self):
@@ -187,6 +197,9 @@ class Recorder:
         try:
             source = ScreenSource(self.region)
             self.capture_backend = source.backend
+            self._warm_up(source, cursor_reader)
+            self._warm.set()
+            self._go.wait()
             next_tick = time.perf_counter()
             while not self._stop.is_set():
                 if self._paused.is_set():
@@ -217,9 +230,20 @@ class Recorder:
             self._report(f"Erro na captura: {error}")
             self._stop.set()
         finally:
+            self._warm.set()
             if source is not None:
                 source.close()
             self._raw_queue.put(None)
+
+    def _warm_up(self, source, cursor_reader):
+        cursor = cursor_reader.read() if self.config.show_cursor else None
+        captured = CapturedFrame(source.grab(), cursor, (False, False), time.perf_counter(), 1)
+        frame = compose_frame(captured, self.region, self.config, 0.0)
+        if encoding.input_pixel_format(self.config.quality) == "yuv420p":
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2YUV_I420)
+        for _ in range(WARM_UP_FRAMES):
+            self._process.stdin.write(frame.data)
+        self.frames_written = WARM_UP_FRAMES
 
     def _process_loop(self):
         last = None
