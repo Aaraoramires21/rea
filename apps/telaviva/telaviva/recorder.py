@@ -95,6 +95,8 @@ class Recorder:
         self._converted_queue = queue.Queue(maxsize=4)
         self._queue = queue.Queue(maxsize=4)
         self.capture_backend = None
+        self.stage_seconds = {"grab": 0.0, "compose": 0.0, "convert": 0.0, "write": 0.0}
+        self.stage_counts = {"grab": 0, "compose": 0, "convert": 0, "write": 0}
         self._workdir = tempfile.mkdtemp(prefix="telaviva-")
         self._video_tmp = os.path.join(self._workdir, "video" + encoding.container_extension(config.quality))
         self._stderr_path = os.path.join(self._workdir, "ffmpeg.log")
@@ -195,7 +197,9 @@ class Recorder:
                 if now < next_tick:
                     time.sleep(min(next_tick - now, 0.004))
                     continue
+                started = time.perf_counter()
                 image = source.grab()
+                self._measure("grab", started)
                 need_cursor = self.config.show_cursor or self.config.zoom.active
                 cursor = cursor_reader.read() if need_cursor else None
                 clicks = mouse_buttons_down() if self.config.show_clicks else (False, False)
@@ -226,7 +230,9 @@ class Recorder:
                     break
                 dt = 0.0 if last is None else captured.timestamp - last
                 last = captured.timestamp
+                started = time.perf_counter()
                 frame = compose_frame(captured, self.region, self.config, dt)
+                self._measure("compose", started)
                 self._converted_queue.put((frame, captured.repeat))
         except Exception as error:
             self._report(f"Erro ao preparar o vídeo: {error}")
@@ -245,7 +251,9 @@ class Recorder:
                     break
                 frame, repeat = item
                 if to_yuv:
+                    started = time.perf_counter()
                     frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2YUV_I420)
+                    self._measure("convert", started)
                 self._queue.put((frame, repeat))
         except Exception as error:
             self._report(f"Erro ao converter o vídeo: {error}")
@@ -264,8 +272,10 @@ class Recorder:
                     break
                 frame, repeat = item
                 data = frame.data
+                started = time.perf_counter()
                 for _ in range(repeat):
                     stdin.write(data)
+                self._measure("write", started)
         except (BrokenPipeError, OSError):
             self._report("O codificador de vídeo parou: " + self._ffmpeg_log())
             self._stop.set()
@@ -303,6 +313,14 @@ class Recorder:
         self._cleanup()
         if self.on_finished:
             self.on_finished(final, warnings)
+
+    def _measure(self, stage, started):
+        self.stage_seconds[stage] += time.perf_counter() - started
+        self.stage_counts[stage] += 1
+
+    def stage_report(self):
+        return {stage: round(1000 * total / max(self.stage_counts[stage], 1), 2)
+                for stage, total in self.stage_seconds.items()}
 
     def _ffmpeg_log(self):
         try:

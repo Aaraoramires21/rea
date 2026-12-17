@@ -6,7 +6,6 @@ import numpy as np
 
 ZOOM_MIN = 1.0
 ZOOM_MAX = 6.0
-CUBIC_PIXEL_LIMIT = 1920 * 1200
 
 
 class ZoomController:
@@ -86,8 +85,7 @@ class ZoomController:
         left = int(round(min(max(self._center[0] - crop_w / 2, 0), width - crop_w)))
         top = int(round(min(max(self._center[1] - crop_h / 2, 0), height - crop_h)))
         crop = frame[top:top + crop_h, left:left + crop_w]
-        interpolation = cv2.INTER_CUBIC if width * height <= CUBIC_PIXEL_LIMIT else cv2.INTER_LINEAR
-        return cv2.resize(crop, (width, height), interpolation=interpolation)
+        return cv2.resize(crop, (width, height), interpolation=cv2.INTER_CUBIC)
 
 
 def _smoothing(dt, time_constant):
