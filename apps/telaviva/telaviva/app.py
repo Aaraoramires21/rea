@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from . import encoding
 from .audio import list_microphones
 from .frames import ZoomController
-from .hotkeys import HOTKEYS, GlobalHotkeys, describe
+from .hotkeys import GlobalHotkeys, describe
 from .overlays import Countdown, RecordingToolbar, RegionBorder, RegionSelector
 from .recorder import RecordConfig, Recorder, monitor_regions, save_png, take_screenshot
 
