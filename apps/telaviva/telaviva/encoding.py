@@ -69,7 +69,7 @@ def resolve_encoder(choice, quality):
 
 
 def video_codec_args(encoder, quality):
-    color = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
+    color = ["-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
     if quality == "sem_perdas":
         return ["-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "bgr0"]
     level = {"alta": 0, "maxima": 1}[quality]
@@ -87,10 +87,8 @@ def video_codec_args(encoder, quality):
     return [*args, "-pix_fmt", "yuv420p", *color]
 
 
-def color_filter(quality):
-    if quality == "sem_perdas":
-        return "format=bgr0"
-    return "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p"
+def input_pixel_format(quality):
+    return "bgra" if quality == "sem_perdas" else "yuv420p"
 
 
 def container_extension(quality):
@@ -129,9 +127,9 @@ def atempo_chain(speed):
 def encoder_command(width, height, timing, encoder, quality, output_path):
     return [
         ffmpeg_exe(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-        "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{width}x{height}",
+        "-f", "rawvideo", "-pix_fmt", input_pixel_format(quality), "-s", f"{width}x{height}",
+        "-color_range", "tv", "-colorspace", "smpte170m",
         "-framerate", f"{timing.input_rate:.6f}", "-i", "-",
-        "-vf", color_filter(quality),
         *video_codec_args(encoder, quality),
         "-r", str(timing.output_fps),
         *(["-movflags", "+faststart"] if output_path.lower().endswith(".mp4") else []),

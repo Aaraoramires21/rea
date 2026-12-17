@@ -92,6 +92,7 @@ class Recorder:
         self._stop = threading.Event()
         self._paused = threading.Event()
         self._raw_queue = queue.Queue(maxsize=4)
+        self._converted_queue = queue.Queue(maxsize=4)
         self._queue = queue.Queue(maxsize=4)
         self.capture_backend = None
         self._workdir = tempfile.mkdtemp(prefix="telaviva-")
@@ -141,12 +142,14 @@ class Recorder:
             track.ready.wait(timeout=3)
         self.config.zoom.reset()
         writer = threading.Thread(target=self._write_loop, daemon=True, name="writer")
+        convert = threading.Thread(target=self._convert_loop, daemon=True, name="convert")
         process = threading.Thread(target=self._process_loop, daemon=True, name="process")
         capture = threading.Thread(target=self._capture_loop, daemon=True, name="capture")
-        self._threads = [writer, process, capture]
+        self._threads = [writer, convert, process, capture]
         with self._lock:
             self._resumed_at = time.perf_counter()
         writer.start()
+        convert.start()
         process.start()
         capture.start()
 
@@ -224,11 +227,30 @@ class Recorder:
                 dt = 0.0 if last is None else captured.timestamp - last
                 last = captured.timestamp
                 frame = compose_frame(captured, self.region, self.config, dt)
-                self._queue.put((frame, captured.repeat))
+                self._converted_queue.put((frame, captured.repeat))
         except Exception as error:
             self._report(f"Erro ao preparar o vídeo: {error}")
             self._stop.set()
             while self._raw_queue.get() is not None:
+                pass
+        finally:
+            self._converted_queue.put(None)
+
+    def _convert_loop(self):
+        to_yuv = encoding.input_pixel_format(self.config.quality) == "yuv420p"
+        try:
+            while True:
+                item = self._converted_queue.get()
+                if item is None:
+                    break
+                frame, repeat = item
+                if to_yuv:
+                    frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2YUV_I420)
+                self._queue.put((frame, repeat))
+        except Exception as error:
+            self._report(f"Erro ao converter o vídeo: {error}")
+            self._stop.set()
+            while self._converted_queue.get() is not None:
                 pass
         finally:
             self._queue.put(None)

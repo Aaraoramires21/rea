@@ -4,6 +4,18 @@ import numpy as np
 from .platform_win import IS_WINDOWS
 
 
+_CAMERAS = {}
+
+
+def _camera_for(device_idx, output_idx):
+    import dxcam
+
+    key = (device_idx, output_idx)
+    if key not in _CAMERAS:
+        _CAMERAS[key] = dxcam.create(device_idx=device_idx, output_idx=output_idx, output_color="BGRA")
+    return _CAMERAS[key]
+
+
 def _dxgi_target(region):
     import dxcam
 
@@ -33,10 +45,8 @@ class ScreenSource:
             try:
                 target = _dxgi_target(region)
                 if target is not None:
-                    import dxcam
-
                     device_idx, output_idx, self._local = target
-                    self._camera = dxcam.create(device_idx=device_idx, output_idx=output_idx, output_color="BGRA")
+                    self._camera = _camera_for(device_idx, output_idx)
                     self.backend = "dxgi"
             except Exception:
                 self._camera = None
@@ -63,12 +73,8 @@ class ScreenSource:
         return np.frombuffer(shot.raw, dtype=np.uint8).reshape(self.region.height, self.region.width, 4)
 
     def close(self):
-        if self._camera is not None:
-            try:
-                self._camera.release()
-            except Exception:
-                pass
-            self._camera = None
+        self._camera = None
+        self._last = None
         if self._mss is not None:
             self._mss.close()
             self._mss = None

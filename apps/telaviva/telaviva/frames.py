@@ -80,15 +80,12 @@ class ZoomController:
             )
         if self._current <= 1.001:
             return frame
-        crop_w = width / self._current
-        crop_h = height / self._current
-        left = min(max(self._center[0] - crop_w / 2, 0), width - crop_w)
-        top = min(max(self._center[1] - crop_h / 2, 0), height - crop_h)
-        matrix = np.float32([
-            [self._current, 0, -left * self._current],
-            [0, self._current, -top * self._current],
-        ])
-        return cv2.warpAffine(frame, matrix, (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        crop_w = max(int(round(width / self._current)), 2)
+        crop_h = max(int(round(height / self._current)), 2)
+        left = int(round(min(max(self._center[0] - crop_w / 2, 0), width - crop_w)))
+        top = int(round(min(max(self._center[1] - crop_h / 2, 0), height - crop_h)))
+        crop = frame[top:top + crop_h, left:left + crop_w]
+        return cv2.resize(crop, (width, height), interpolation=cv2.INTER_CUBIC)
 
 
 def _smoothing(dt, time_constant):
